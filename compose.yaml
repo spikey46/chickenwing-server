@@ -1,0 +1,21 @@
+# ChickenWing Server behind Caddy, which gets the TLS certificate by itself.
+#   CW_DOMAIN=ssh.example.org CW_ADMIN_EMAIL=you@example.org docker compose up -d
+#   docker compose logs chickenwing      # shows the link that creates the administrator
+services:
+  chickenwing:
+    build: .
+    restart: unless-stopped
+    environment:
+      CW_PUBLIC_URL: https://${CW_DOMAIN:?set CW_DOMAIN}
+      CW_ADMIN_EMAIL: ${CW_ADMIN_EMAIL:-admin@localhost}
+      CW_TRUST_PROXY: "1"
+    volumes: [data:/data]
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${CW_DOMAIN} --to chickenwing:8080
+    ports: ["80:80", "443:443"]
+    volumes: [caddy:/data]
+volumes:
+  data:
+  caddy:
