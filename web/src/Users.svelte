@@ -22,6 +22,7 @@
 </script>
 
 <h1>Users</h1>
+<p class="muted">A new user sees nothing until something is shared with them: open <a href="#/">Hosts</a>, select a group and press <b>Share…</b>.</p>
 <div class="card">
   <h2>Invite</h2>
   <form class="row" onsubmit={invite}>
@@ -48,13 +49,15 @@
           <td><b>{u.name}</b> <span class="muted">{u.email}{u.is_admin ? " · admin" : ""}{u.disabled ? " · disabled" : ""}</span></td>
           <td>{u.totp ? "on" : "off"}</td>
           <td class="muted">{when(u.last_seen)}</td>
-          <td class="row">
-            {#if u.id !== me.id}
-              <button onclick={() => run(api("PUT", `/users/${u.id}`, { is_admin: !u.is_admin }))}>{u.is_admin ? "Remove admin" : "Make admin"}</button>
-              <button onclick={() => run(api("PUT", `/users/${u.id}`, { disabled: !u.disabled }))}>{u.disabled ? "Enable" : "Disable"}</button>
-              {#if u.totp}<button onclick={() => confirm(`Turn off 2FA for ${u.email}?`) && run(api("PUT", `/users/${u.id}`, { reset_2fa: true }))}>Reset 2FA</button>{/if}
-              <button class="danger" onclick={() => confirm(`Delete ${u.email}?`) && run(api("DELETE", `/users/${u.id}`))}>Delete</button>
-            {/if}
+          <td>
+            <div class="row">
+              {#if u.id !== me.id}
+                <button onclick={() => run(api("PUT", `/users/${u.id}`, { is_admin: !u.is_admin }))}>{u.is_admin ? "Remove admin" : "Make admin"}</button>
+                <button onclick={() => run(api("PUT", `/users/${u.id}`, { disabled: !u.disabled }))}>{u.disabled ? "Enable" : "Disable"}</button>
+                {#if u.totp}<button onclick={() => confirm(`Turn off 2FA for ${u.email}?`) && run(api("PUT", `/users/${u.id}`, { reset_2fa: true }))}>Reset 2FA</button>{/if}
+                <button class="danger" onclick={() => confirm(`Delete ${u.email}?`) && run(api("DELETE", `/users/${u.id}`))}>Delete</button>
+              {/if}
+            </div>
           </td>
         </tr>
       {/each}

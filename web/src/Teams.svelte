@@ -35,7 +35,8 @@
 </script>
 
 <div class="row"><h1 class="grow">Teams</h1><button class="primary" onclick={() => edit(null)}>＋ New team</button></div>
-<p class="muted">A team sees the groups it is given, with everything inside them. “Edit” also allows changing hosts and subgroups there.</p>
+<p class="muted">Optional, for when several people need the same access. To share a group with one person, open <a href="#/">Hosts</a>, select the group and press <b>Share…</b>.
+  A team sees the groups it is given, with everything inside them; “edit” also allows changing hosts and subgroups there.</p>
 {#each teams as t (t.id)}
   <div class="card">
     <div class="row"><h2 class="grow">{t.name}</h2><button onclick={() => edit(t)}>Edit</button></div>

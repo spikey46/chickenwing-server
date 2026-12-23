@@ -46,7 +46,10 @@ fn access(c: &Connection, u: &User, groups: &[Group]) -> Result<HashMap<i64, boo
     if u.is_admin {
         return Ok(groups.iter().map(|g| (g.id, true)).collect());
     }
-    let mut q = c.prepare("SELECT g.group_id, max(g.can_edit) FROM grants g JOIN members m ON m.team_id=g.team_id WHERE m.user_id=?1 GROUP BY g.group_id")?;
+    // shared with a team you are in, or with you directly
+    let mut q = c.prepare("SELECT group_id, max(can_edit) FROM (
+        SELECT g.group_id, g.can_edit FROM grants g JOIN members m ON m.team_id=g.team_id WHERE m.user_id=?1
+        UNION ALL SELECT group_id, can_edit FROM user_grants WHERE user_id=?1) GROUP BY group_id")?;
     let direct: HashMap<i64, bool> = q.query_map([u.id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let parent: HashMap<i64, Option<i64>> = groups.iter().map(|g| (g.id, g.parent)).collect();
     let mut out = HashMap::new();

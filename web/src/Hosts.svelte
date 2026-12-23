@@ -1,6 +1,7 @@
 <script>
   import { api, tree, subtree } from "./lib.js";
   import Modal from "./Modal.svelte";
+  import Share from "./Share.svelte";
   let { me, say } = $props();
 
   let groups = $state([]), hosts = $state([]);
@@ -17,6 +18,23 @@
       (!q || [h.label, h.address, h.user, ...h.tags, byId.get(h.group_id)?.path].some((x) => x?.toLowerCase().includes(q))));
   });
   const editable = $derived(list.filter((g) => g.can_edit));
+
+  // administrators see, above the hosts, who the selected group is shared with
+  let sharing = $state(false), shares = $state(0), who = $state("");
+  $effect(() => {
+    const id = selected;
+    shares; // reload after saving
+    who = "";
+    if (!id || !me.is_admin) return;
+    api("GET", `/groups/${id}/access`).then((r) => {
+      if (selected !== id) return;
+      const names = [
+        ...r.users.filter((u) => !u.admin && (u.level !== "none" || u.also)).map((u) => u.name),
+        ...r.teams.filter((t) => t.level !== "none" || t.also).map((t) => `team ${t.name}`),
+      ];
+      who = names.length ? `Shared with ${names.join(", ")}` : "Not shared yet: only administrators see it";
+    }, () => {});
+  });
 
   async function load() {
     const s = await api("GET", "/sync");
@@ -77,6 +95,7 @@
   <section style="display:flex;flex-direction:column;gap:12px;min-width:0">
     <div class="row">
       <h1 class="grow">{current?.path ?? "All hosts"}</h1>
+      {#if current && me.is_admin}<button class="primary" onclick={() => (sharing = true)}>Share…</button>{/if}
       {#if current?.can_edit}<button onclick={editGroup}>Edit group</button>{/if}
       {#if me.is_admin}
         <label class="check" title="A JSON export from the ChickenWing app. Logins, key paths and extra ssh arguments are left out.">
@@ -86,6 +105,11 @@
       {/if}
       {#if editable.length}<button class="primary" onclick={newHost}>＋ New host</button>{/if}
     </div>
+    {#if me.is_admin}
+      <div class="muted">
+        {#if current}{who}{:else if groups.length}To give someone access, select a group on the left and press <b>Share…</b>{/if}
+      </div>
+    {/if}
     <input type="search" placeholder="Search name, address, user, tag, group…" bind:value={query} />
     {#if shown.length}
       <div class="table-wrap">
@@ -109,6 +133,10 @@
     {/if}
   </section>
 </div>
+
+{#if sharing && current}
+  <Share group={current} onclose={() => (sharing = false)} onsaved={() => { sharing = false; shares++; say(`Sharing saved for ${current.path}`); }} />
+{/if}
 
 {#if hostForm}
   <Modal title={hostForm.id ? "Edit host" : "New host"} onclose={() => (hostForm = null)}>

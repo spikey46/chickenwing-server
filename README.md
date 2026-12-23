@@ -11,7 +11,7 @@ own computer (your ssh config, agent, keys, or a saved login in your system keyr
 ## Features
 
 - Groups and subgroups with inherited defaults (user, port, jump host), hosts with tags and notes
-- Teams: each team sees the groups it is given, view or edit, including everything inside them
+- **Share** a group with a person or a team, view or view-and-edit, including everything inside it
 - Invitations by one-time link (no mail server needed), administrators, disable / delete users
 - Two-factor sign-in (TOTP) with recovery codes, list and sign out your devices
 - Audit log, rate-limited sign-in

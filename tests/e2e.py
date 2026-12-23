@@ -130,6 +130,26 @@ def main():
         s, b, _ = req("GET", "/api/sync", token=admin)
         ok("extra_args" not in json.dumps(b) and "ProxyCommand" not in json.dumps(b), "no extra arguments are ever handed out")
 
+        # sharing a group directly with one person
+        make("/api/invites", {"email": "solo@example.org"})
+        accept(make("/api/invites", {"email": "solo@example.org"})["link"], "solo@example.org")
+        solo = login("solo@example.org")[1]["token"]
+        sid = {u["email"]: u["id"] for u in req("GET", "/api/users", token=admin)[1]}["solo@example.org"]
+        share = lambda body, token=admin: req("PUT", f"/api/groups/{lon}/access", body, token)[0]
+        ok(share({"users": [{"id": sid, "level": "view"}]}, edit) == 403, "only admins share")
+        ok(share({"users": [{"id": sid, "level": "view"}]}) == 200, "share with one person")
+        s, b, _ = req("GET", "/api/sync", token=solo)
+        ok({g["name"] for g in b["groups"]} == {"London", "CDN"} and not any(g["can_edit"] for g in b["groups"]), "view includes subgroups")
+        s, b, _ = req("GET", f"/api/groups/{cdn}/access", token=admin)
+        mine = next(u for u in b["users"] if u["id"] == sid)
+        ok(mine["level"] == "none" and mine["also"] == "view from London", f"inherited access is shown: {mine}")
+        ok(next(t for t in b["teams"] if t["name"] == "viewers")["also"] == "view from London", "teams too")
+        s, b, _ = req("GET", f"/api/groups/{lon}/access", token=admin)
+        ok(next(t for t in b["teams"] if t["name"] == "viewers")["level"] == "view", "sharing with people left the teams alone")
+        ok(share({"users": [{"id": sid, "level": "edit"}]}) == 200, "raise to edit")
+        ok(req("POST", "/api/hosts", {"group_id": cdn, "address": "solo.example.org"}, solo)[0] == 200, "edit lets them add")
+        ok(share({"users": [{"id": sid, "level": "none"}]}) == 200 and req("GET", "/api/sync", token=solo)[1]["hosts"] == [], "and taking it away")
+
         s, b, _ = req("POST", "/api/me/totp/start", {}, edit)
         secret = b["secret"]
         ok(s == 200 and b["qr"], "2FA setup gives a secret and a QR code")

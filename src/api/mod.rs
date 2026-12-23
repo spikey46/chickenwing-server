@@ -21,6 +21,7 @@ pub fn router() -> Router<App> {
         .route("/sync", get(hosts::sync))
         .route("/groups", post(hosts::create_group))
         .route("/groups/{id}", put(hosts::update_group).delete(hosts::delete_group))
+        .route("/groups/{id}/access", get(admin::sharing).put(admin::set_sharing))
         .route("/hosts", post(hosts::create_host))
         .route("/hosts/{id}", put(hosts::update_host).delete(hosts::delete_host))
         .route("/import", post(hosts::import))
