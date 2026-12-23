@@ -1,0 +1,17 @@
+# ChickenWing Server behind your own reverse proxy (no Caddy, TLS ends at the proxy).
+#   CW_DOMAIN=ssh.example.org CW_ADMIN_EMAIL=you@example.org docker compose -f compose.proxy.yaml up -d
+#   docker compose -f compose.proxy.yaml logs chickenwing
+# CW_BIND is the address port 8080 listens on: 127.0.0.1 when the proxy runs on this machine,
+# this machine's internal address when the proxy is elsewhere. Only the proxy may reach that port.
+services:
+  chickenwing:
+    build: .
+    restart: unless-stopped
+    environment:
+      CW_PUBLIC_URL: https://${CW_DOMAIN:?set CW_DOMAIN}
+      CW_ADMIN_EMAIL: ${CW_ADMIN_EMAIL:-admin@localhost}
+      CW_TRUST_PROXY: "1"
+    ports: ["${CW_BIND:-127.0.0.1}:8080:8080"]
+    volumes: [data:/data]
+volumes:
+  data:

@@ -25,7 +25,7 @@ CW_DOMAIN=ssh.example.org CW_ADMIN_EMAIL=you@example.org docker compose up -d
 docker compose logs chickenwing   # open the printed link to create the administrator
 ```
 
-Already have a reverse proxy? Run only the `chickenwing` service, publish port 8080 to the proxy and terminate TLS there.
+Already have a reverse proxy? See [Behind your own reverse proxy](#behind-your-own-reverse-proxy).
 
 | Variable | Default | |
 |---|---|---|
@@ -36,6 +36,79 @@ Already have a reverse proxy? Run only the `chickenwing` service, publish port 8
 | `CW_LISTEN`, `CW_DB`, `CW_WEB` | | listen address, SQLite file, web files |
 
 Back up: copy the `/data` volume (SQLite), with the server stopped or using `sqlite3 .backup`.
+
+## Behind your own reverse proxy
+
+Run only the server and let your proxy handle TLS:
+
+```sh
+CW_DOMAIN=ssh.example.org CW_ADMIN_EMAIL=you@example.org docker compose -f compose.proxy.yaml up -d
+docker compose -f compose.proxy.yaml logs chickenwing   # the link that creates the administrator
+```
+
+Port 8080 listens on `127.0.0.1`. If the proxy is on another machine, add `CW_BIND=10.0.0.5` (this machine's internal
+address) and let only the proxy reach that port. Note that ports published by Docker skip firewalld and ufw rules, so
+filter them on the network or in the `DOCKER-USER` chain.
+
+What the proxy has to do:
+
+- serve the server at the root of its own name (`https://ssh.example.org/`), not under a path such as `/chickenwing/`
+- use HTTPS: the session cookie is not sent over plain http, and the desktop app refuses it
+- set `X-Forwarded-For`, so the sign-in rate limit and audit log see the real client address. The server takes the last
+  entry, which is the one your proxy adds. Without a proxy in front, leave `CW_TRUST_PROXY` off.
+
+### nginx
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name ssh.example.org;
+    ssl_certificate     /etc/letsencrypt/live/ssh.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/ssh.example.org/privkey.pem;
+
+    client_max_body_size 4m;                      # backup import
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;         # or the server's internal address
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}
+```
+
+On SELinux systems (Alma, Rocky, Fedora) allow nginx to connect: `setsebool -P httpd_can_network_connect 1`.
+
+### Apache
+
+Needs `mod_ssl`, `mod_proxy`, `mod_proxy_http` and `mod_headers`; `X-Forwarded-For` is added by `mod_proxy` itself.
+
+```apache
+<VirtualHost *:443>
+    ServerName ssh.example.org
+    SSLEngine on
+    SSLCertificateFile    /etc/letsencrypt/live/ssh.example.org/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/ssh.example.org/privkey.pem
+
+    Header always set Strict-Transport-Security "max-age=31536000"
+    ProxyPreserveHost On
+    ProxyPass        / http://127.0.0.1:8080/
+    ProxyPassReverse / http://127.0.0.1:8080/
+</VirtualHost>
+```
+
+### Caddy
+
+```
+ssh.example.org {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+### A certificate from your own CA
+
+The desktop app trusts what the operating system trusts, so add your CA to the system store on each computer.
 
 ## Security notes
 
