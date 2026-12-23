@@ -57,6 +57,12 @@ fn bootstrap(app: &App, email: &str) {
     }
 }
 
+/// Ctrl+C, or SIGTERM as `docker stop` sends it.
+async fn stopped() {
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal handler");
+    tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
@@ -69,6 +75,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let service = router(app, &env("CW_WEB", "web/dist")).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     println!("ChickenWing Server on http://{listen}");
-    axum::serve(listener, service).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await?;
+    axum::serve(listener, service).with_graceful_shutdown(stopped()).await?;
     Ok(())
 }
