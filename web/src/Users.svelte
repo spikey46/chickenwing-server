@@ -22,7 +22,7 @@
 </script>
 
 <h1>Users</h1>
-<p class="muted">A new user sees nothing until something is shared with them: open <a href="#/">Hosts</a>, select a group and press <b>Share…</b>.</p>
+<p class="muted">A new user sees nothing until something is shared with them: tick it under <a href="#/access">Permissions</a>.</p>
 <div class="card">
   <h2>Invite</h2>
   <form class="row" onsubmit={invite}>

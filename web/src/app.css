@@ -23,6 +23,12 @@ table { width: 100%; border-collapse: collapse; background: var(--panel); border
 th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 .table-wrap { overflow-x: auto; }
+table.perm td { vertical-align: middle; }
+table.perm th:not(:first-child), table.perm td.tick { width: 110px; text-align: center; }
+table.perm input { width: 16px; height: 16px; accent-color: var(--accent); }
+table.perm td .dot { display: inline-block; margin-right: 6px; }
+table.perm tr.focused td { background: var(--tint); }
+table.perm .caret { border: 0; padding: 0 4px; width: 22px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
 .center { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
 .center > .card { width: min(380px, 100%); }

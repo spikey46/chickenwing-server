@@ -4,6 +4,7 @@
   import Hosts from "./Hosts.svelte";
   import Users from "./Users.svelte";
   import Teams from "./Teams.svelte";
+  import Access from "./Access.svelte";
   import Audit from "./Audit.svelte";
   import Account from "./Account.svelte";
 
@@ -24,7 +25,7 @@
     me = null;
     location.hash = "";
   }
-  const pages = $derived([["", "Hosts"], ...(me?.is_admin ? [["users", "Users"], ["teams", "Teams"], ["audit", "Audit log"]] : []), ["account", "Account"]]);
+  const pages = $derived([["", "Hosts"], ...(me?.is_admin ? [["users", "Users"], ["teams", "Teams"], ["access", "Permissions"], ["audit", "Audit log"]] : []), ["account", "Account"]]);
 </script>
 
 <svelte:window onhashchange={() => (hash = location.hash)} />
@@ -47,6 +48,7 @@
   <main>
     {#if route[0] === "users" && me.is_admin}<Users {me} {say} />
     {:else if route[0] === "teams" && me.is_admin}<Teams {say} />
+    {:else if route[0] === "access" && me.is_admin}<Access {say} focus={route[1]} />
     {:else if route[0] === "audit" && me.is_admin}<Audit {say} />
     {:else if route[0] === "account"}<Account {me} {say} onchange={load} />
     {:else}<Hosts {me} {say} />{/if}

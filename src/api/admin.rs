@@ -116,6 +116,7 @@ pub struct Grant {
     group_id: i64,
     #[serde(default)]
     can_edit: bool,
+    can_add: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -123,15 +124,19 @@ pub struct Team {
     name: String,
     #[serde(default)]
     members: Vec<i64>,
-    #[serde(default)]
-    grants: Vec<Grant>,
+    /// left out = the team keeps what it has
+    grants: Option<Vec<Grant>>,
 }
 
 fn save_team(c: &Connection, id: i64, t: &Team) -> Result<()> {
     c.execute("DELETE FROM members WHERE team_id=?1", [id])?;
-    c.execute("DELETE FROM grants WHERE team_id=?1", [id])?;
     for m in &t.members { c.execute("INSERT OR IGNORE INTO members(team_id,user_id) VALUES(?1,?2)", (id, m))?; }
-    for g in &t.grants { c.execute("INSERT OR REPLACE INTO grants(team_id,group_id,can_edit) VALUES(?1,?2,?3)", (id, g.group_id, g.can_edit))?; }
+    if let Some(grants) = &t.grants {
+        c.execute("DELETE FROM grants WHERE team_id=?1", [id])?;
+        for g in grants {
+            c.execute("INSERT OR REPLACE INTO grants(team_id,group_id,can_edit,can_add) VALUES(?1,?2,?3,?4)", (id, g.group_id, g.can_edit, g.can_add.unwrap_or(g.can_edit)))?;
+        }
+    }
     Ok(())
 }
 
@@ -155,7 +160,7 @@ pub async fn update_team(State(app): State<App>, u: User, Path(id): Path<i64>, J
     let tx = c.unchecked_transaction()?;
     if tx.execute("UPDATE teams SET name=?1 WHERE id=?2", (t.name.trim(), id))? == 0 { return Err(not_found()); }
     save_team(&tx, id, &t)?;
-    log(&tx, &u.email, "team changed", &format!("{}: {} members, {} grants", t.name, t.members.len(), t.grants.len()));
+    log(&tx, &u.email, "team changed", &format!("{}: {} members", t.name, t.members.len()));
     tx.commit()?;
     Ok(Json(json!({})))
 }
@@ -169,94 +174,79 @@ pub async fn delete_team(State(app): State<App>, u: User, Path(id): Path<i64>) -
     Ok(Json(json!({})))
 }
 
-#[derive(Deserialize, Clone, Copy, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Level { None, View, Edit }
-
-#[derive(Deserialize)]
-pub struct Share {
-    id: i64,
-    level: Level,
-}
-
-/// Who one group is shared with. A side that is left out keeps what it has.
-#[derive(Deserialize)]
-pub struct Sharing {
-    users: Option<Vec<Share>>,
-    teams: Option<Vec<Share>>,
-}
-
-fn level(can_edit: Option<bool>) -> &'static str {
-    match can_edit { Some(true) => "edit", Some(false) => "view", Option::None => "none" }
-}
-
-/// For every user and team: what this group gives them directly, and what they already have
-/// through a parent group or a team.
-pub async fn sharing(State(app): State<App>, u: User, Path(id): Path<i64>) -> Result<Json<Value>> {
+/// Everyone and everything they were granted directly; the web page works out what follows from it.
+pub async fn permissions(State(app): State<App>, u: User) -> Result<Json<Value>> {
     u.admin()?;
     let c = app.db();
-    // this group and its parents, nearest first
-    let mut q = c.prepare("WITH RECURSIVE up(id,parent,name,depth) AS (
-        SELECT id,parent,name,0 FROM groups WHERE id=?1
-        UNION ALL SELECT g.id,g.parent,g.name,up.depth+1 FROM groups g JOIN up ON g.id=up.parent WHERE up.depth<100)
-        SELECT id,name FROM up ORDER BY depth")?;
-    let chain: Vec<(i64, String)> = q.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-    if chain.is_empty() { return Err(not_found()); }
-
-    let pairs = |sql: &str, a: i64| -> Result<Vec<(i64, bool)>> {
+    let rows = |sql: &str, who: &str, what: &str| -> Result<Vec<Value>> {
         let mut q = c.prepare(sql)?;
-        Ok(q.query_map([a], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+        Ok(q.query_map([], |r| Ok(json!({ "who": who, "who_id": r.get::<_, i64>(0)?, "what": what, "id": r.get::<_, i64>(1)?,
+            "add": r.get::<_, bool>(2)?, "edit": r.get::<_, bool>(3)? })))?.collect::<rusqlite::Result<_>>()?)
     };
-    let mut q = c.prepare("SELECT id,name FROM teams ORDER BY name")?;
-    let team_names: Vec<(i64, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-    let mut teams = Vec::new();
-    // team id -> best access it has to this group (its own grant or a parent's)
-    let mut through = std::collections::HashMap::new();
-    for (tid, name) in &team_names {
-        let grants = pairs("SELECT group_id,can_edit FROM grants WHERE team_id=?1", *tid)?;
-        let direct = grants.iter().find(|g| g.0 == id).map(|g| g.1);
-        let above: Vec<(bool, &str)> = chain.iter().skip(1).filter_map(|(gid, n)| grants.iter().find(|g| g.0 == *gid).map(|g| (g.1, n.as_str()))).collect();
-        if let Some(best) = direct.into_iter().chain(above.iter().map(|a| a.0)).max() {
-            through.insert(*tid, (best, name.clone()));
-        }
-        let note = above.iter().max_by_key(|a| a.0).map(|a| format!("{} from {}", level(Some(a.0)), a.1));
-        teams.push(json!({ "id": tid, "name": name, "level": level(direct), "also": note }));
-    }
+    let mut grants = rows("SELECT user_id,group_id,can_add,can_edit FROM user_grants", "user", "group")?;
+    grants.extend(rows("SELECT team_id,group_id,can_add,can_edit FROM grants", "team", "group")?);
+    grants.extend(rows("SELECT user_id,host_id,0,can_edit FROM user_hosts", "user", "host")?);
+    grants.extend(rows("SELECT team_id,host_id,0,can_edit FROM team_hosts", "team", "host")?);
 
     let mut q = c.prepare("SELECT id,name,email,is_admin FROM users WHERE disabled=0 ORDER BY name COLLATE NOCASE")?;
     let people: Vec<(i64, String, String, bool)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut mine = c.prepare("SELECT team_id FROM members WHERE user_id=?1")?;
     let mut users = Vec::new();
-    for (uid, name, email, admin) in people {
-        let grants = pairs("SELECT group_id,can_edit FROM user_grants WHERE user_id=?1", uid)?;
-        let direct = grants.iter().find(|g| g.0 == id).map(|g| g.1);
-        let mut also: Vec<(bool, String)> = chain.iter().skip(1)
-            .filter_map(|(gid, n)| grants.iter().find(|g| g.0 == *gid).map(|g| (g.1, format!("{} from {n}", level(Some(g.1)))))).collect();
-        let mut mine = c.prepare("SELECT team_id FROM members WHERE user_id=?1")?;
-        for tid in mine.query_map([uid], |r| r.get::<_, i64>(0))? {
-            if let Some((e, team)) = through.get(&tid?) {
-                also.push((*e, format!("{} via team {team}", level(Some(*e)))));
-            }
-        }
-        let note = also.into_iter().max_by_key(|a| a.0).map(|a| a.1);
-        users.push(json!({ "id": uid, "name": name, "email": email, "admin": admin, "level": level(direct), "also": note }));
+    for (id, name, email, admin) in people {
+        let teams: Vec<i64> = mine.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        users.push(json!({ "id": id, "name": name, "email": email, "admin": admin, "teams": teams }));
     }
-    Ok(Json(json!({ "users": users, "teams": teams })))
+    let mut q = c.prepare("SELECT id,name FROM teams ORDER BY name")?;
+    let teams: Vec<Value> = q.query_map([], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)? })))?.collect::<rusqlite::Result<_>>()?;
+    Ok(Json(json!({ "users": users, "teams": teams, "grants": grants })))
 }
 
-pub async fn set_sharing(State(app): State<App>, u: User, Path(id): Path<i64>, Json(s): Json<Sharing>) -> Result<Json<Value>> {
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Who { User, Team }
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum What { Group, Host }
+
+/// A row in the table. Being listed means "may see"; "add" only exists for groups.
+#[derive(Deserialize)]
+pub struct Permission {
+    what: What,
+    id: i64,
+    #[serde(default)]
+    add: bool,
+    #[serde(default)]
+    edit: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Permissions {
+    who: Who,
+    who_id: i64,
+    grants: Vec<Permission>,
+}
+
+/// Replaces everything one person or team was granted directly.
+pub async fn set_permissions(State(app): State<App>, u: User, Json(p): Json<Permissions>) -> Result<Json<Value>> {
     u.admin()?;
     let c = app.db();
-    let name: String = c.query_row("SELECT name FROM groups WHERE id=?1", [id], |r| r.get(0))?;
+    let (name_sql, groups, hosts, column) = match p.who {
+        Who::User => ("SELECT email FROM users WHERE id=?1", "user_grants", "user_hosts", "user_id"),
+        Who::Team => ("SELECT name FROM teams WHERE id=?1", "grants", "team_hosts", "team_id"),
+    };
+    let name: String = c.query_row(name_sql, [p.who_id], |r| r.get(0))?;
     let tx = c.unchecked_transaction()?;
-    for (list, table, column) in [(&s.users, "user_grants", "user_id"), (&s.teams, "grants", "team_id")] {
-        let Some(list) = list else { continue };
-        tx.execute(&format!("DELETE FROM {table} WHERE group_id=?1"), [id])?;
-        for e in list.iter().filter(|e| e.level != Level::None) {
-            tx.execute(&format!("INSERT OR REPLACE INTO {table}({column},group_id,can_edit) VALUES(?1,?2,?3)"), (e.id, id, e.level == Level::Edit))?;
+    tx.execute(&format!("DELETE FROM {groups} WHERE {column}=?1"), [p.who_id])?;
+    tx.execute(&format!("DELETE FROM {hosts} WHERE {column}=?1"), [p.who_id])?;
+    for g in &p.grants {
+        if g.what == What::Group {
+            tx.execute(&format!("INSERT OR REPLACE INTO {groups}({column},group_id,can_add,can_edit) VALUES(?1,?2,?3,?4)"), (p.who_id, g.id, g.add, g.edit))?;
+        } else {
+            tx.execute(&format!("INSERT OR REPLACE INTO {hosts}({column},host_id,can_edit) VALUES(?1,?2,?3)"), (p.who_id, g.id, g.edit))?;
         }
     }
-    let count = |l: &Option<Vec<Share>>| l.as_ref().map(|l| l.iter().filter(|e| e.level != Level::None).count());
-    log(&tx, &u.email, "sharing changed", &format!("{name}: users {:?}, teams {:?}", count(&s.users), count(&s.teams)));
+    log(&tx, &u.email, "permissions changed", &format!("{name}: {} entries", p.grants.len()));
     tx.commit()?;
     Ok(Json(json!({})))
 }

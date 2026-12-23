@@ -1,7 +1,6 @@
 <script>
   import { api, tree, subtree } from "./lib.js";
   import Modal from "./Modal.svelte";
-  import Share from "./Share.svelte";
   let { me, say } = $props();
 
   let groups = $state([]), hosts = $state([]);
@@ -17,22 +16,24 @@
     return hosts.filter((h) => (!scope || scope.has(h.group_id)) &&
       (!q || [h.label, h.address, h.user, ...h.tags, byId.get(h.group_id)?.path].some((x) => x?.toLowerCase().includes(q))));
   });
-  const editable = $derived(list.filter((g) => g.can_edit));
+  const addable = $derived(list.filter((g) => g.can_add));
 
   // administrators see, above the hosts, who the selected group is shared with
-  let sharing = $state(false), shares = $state(0), who = $state("");
+  let who = $state("");
   $effect(() => {
     const id = selected;
-    shares; // reload after saving
     who = "";
     if (!id || !me.is_admin) return;
-    api("GET", `/groups/${id}/access`).then((r) => {
+    api("GET", "/permissions").then((p) => {
       if (selected !== id) return;
+      const chain = new Set();
+      for (let g = byId.get(id); g; g = byId.get(g.parent)) chain.add(g.id);
+      const has = (kind, x) => p.grants.some((g) => g.who === kind && g.who_id === x && g.what === "group" && chain.has(g.id));
       const names = [
-        ...r.users.filter((u) => !u.admin && (u.level !== "none" || u.also)).map((u) => u.name),
-        ...r.teams.filter((t) => t.level !== "none" || t.also).map((t) => `team ${t.name}`),
+        ...p.users.filter((u) => !u.admin && (has("user", u.id) || u.teams.some((t) => has("team", t)))).map((u) => u.name),
+        ...p.teams.filter((t) => has("team", t.id)).map((t) => `team ${t.name}`),
       ];
-      who = names.length ? `Shared with ${names.join(", ")}` : "Not shared yet: only administrators see it";
+      who = names.length ? `Shared with ${names.join(", ")}` : "Not shared yet: only administrators see all of it";
     }, () => {});
   });
 
@@ -44,9 +45,9 @@
   }
   $effect(() => { load().catch((e) => say(e.message)); });
 
-  const newHost = () => (error = "", hostForm = { group_id: current?.can_edit ? current.id : editable[0]?.id, label: "", address: "", user: "", port: null, jump: "", tags: "", notes: "" });
+  const newHost = () => (error = "", hostForm = { group_id: current?.can_add ? current.id : addable[0]?.id, label: "", address: "", user: "", port: null, jump: "", tags: "", notes: "" });
   const editHost = (h) => (error = "", hostForm = { ...h, tags: h.tags.join(", ") });
-  const newGroup = () => (error = "", groupForm = { parent: current?.can_edit ? current.id : null, name: "", color: "#f2994a", user: "", port: null, jump: "" });
+  const newGroup = () => (error = "", groupForm = { parent: current?.can_add ? current.id : null, name: "", color: "#f2994a", user: "", port: null, jump: "" });
   const editGroup = () => (error = "", groupForm = { ...current, color: current.color || "#f2994a" });
 
   async function save(e, kind, form) {
@@ -89,13 +90,13 @@
         <span class="dot" style:background={g.color || "#888"}></span>{g.name}
       </button>
     {/each}
-    {#if me.is_admin || current?.can_edit}<button onclick={newGroup}>＋ New {current?.can_edit ? "subgroup" : "group"}</button>{/if}
+    {#if me.is_admin || current?.can_add}<button onclick={newGroup}>＋ New {current?.can_add ? "subgroup" : "group"}</button>{/if}
   </nav>
 
   <section style="display:flex;flex-direction:column;gap:12px;min-width:0">
     <div class="row">
       <h1 class="grow">{current?.path ?? "All hosts"}</h1>
-      {#if current && me.is_admin}<button class="primary" onclick={() => (sharing = true)}>Share…</button>{/if}
+      {#if current && me.is_admin}<button class="primary" onclick={() => (location.hash = `/access/g-${current.id}`)}>Permissions…</button>{/if}
       {#if current?.can_edit}<button onclick={editGroup}>Edit group</button>{/if}
       {#if me.is_admin}
         <label class="check" title="A JSON export from the ChickenWing app. Logins, key paths and extra ssh arguments are left out.">
@@ -103,11 +104,11 @@
           <input type="file" accept=".json" onchange={importFile} hidden />
         </label>
       {/if}
-      {#if editable.length}<button class="primary" onclick={newHost}>＋ New host</button>{/if}
+      {#if addable.length}<button class="primary" onclick={newHost}>＋ New host</button>{/if}
     </div>
     {#if me.is_admin}
       <div class="muted">
-        {#if current}{who}{:else if groups.length}To give someone access, select a group on the left and press <b>Share…</b>{/if}
+        {#if current}{who}{:else if groups.length}Who may see, add and edit is set under <a href="#/access">Permissions</a>.{/if}
       </div>
     {/if}
     <input type="search" placeholder="Search name, address, user, tag, group…" bind:value={query} />
@@ -122,7 +123,7 @@
                 <td class="mono">{h.address}{h.port ? `:${h.port}` : ""}</td>
                 <td class="mono">{h.user}</td>
                 <td class="muted">{byId.get(h.group_id)?.path}</td>
-                <td>{#if byId.get(h.group_id)?.can_edit}<button onclick={() => editHost(h)}>Edit</button>{/if}</td>
+                <td>{#if h.can_edit}<button onclick={() => editHost(h)}>Edit</button>{/if}</td>
               </tr>
             {/each}
           </tbody>
@@ -134,16 +135,12 @@
   </section>
 </div>
 
-{#if sharing && current}
-  <Share group={current} onclose={() => (sharing = false)} onsaved={() => { sharing = false; shares++; say(`Sharing saved for ${current.path}`); }} />
-{/if}
-
 {#if hostForm}
   <Modal title={hostForm.id ? "Edit host" : "New host"} onclose={() => (hostForm = null)}>
     <form onsubmit={(e) => save(e, "hosts", hostForm)}>
       <label>Address <input bind:value={hostForm.address} required placeholder="web-01.example.org or 10.0.0.5" /></label>
       <label>Name <input bind:value={hostForm.label} placeholder="same as the address" /></label>
-      <label>Group <select bind:value={hostForm.group_id}>{#each editable as g}<option value={g.id}>{g.path}</option>{/each}</select></label>
+      <label>Group <select bind:value={hostForm.group_id}>{#each list.filter((g) => g.can_add || (hostForm.id && g.id === hostForm.group_id)) as g}<option value={g.id}>{g.path}</option>{/each}</select></label>
       <label>User <input bind:value={hostForm.user} placeholder="inherit (each member's own login or ssh config)" /></label>
       <label>Port <input type="number" min="1" max="65535" bind:value={hostForm.port} placeholder="22" /></label>
       <label>Jump host <input bind:value={hostForm.jump} placeholder="user@bastion:22" /></label>
@@ -167,8 +164,8 @@
       <label>Inside
         <select bind:value={groupForm.parent}>
           {#if me.is_admin || (groupForm.id && groupForm.parent === null)}<option value={null}>(top level)</option>{/if}
-          {#each editable.filter((g) => !groupForm.id || !subtree(groups, groupForm.id).has(g.id)) as g}<option value={g.id}>{g.path}</option>{/each}
-          {#if groupForm.parent && !byId.get(groupForm.parent)?.can_edit}<option value={groupForm.parent}>{byId.get(groupForm.parent)?.path}</option>{/if}
+          {#each addable.filter((g) => !groupForm.id || !subtree(groups, groupForm.id).has(g.id)) as g}<option value={g.id}>{g.path}</option>{/each}
+          {#if groupForm.parent && !byId.get(groupForm.parent)?.can_add}<option value={groupForm.parent}>{byId.get(groupForm.parent)?.path}</option>{/if}
         </select>
       </label>
       <label>Colour <input type="color" bind:value={groupForm.color} /></label>

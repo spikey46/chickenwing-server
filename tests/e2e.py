@@ -130,25 +130,41 @@ def main():
         s, b, _ = req("GET", "/api/sync", token=admin)
         ok("extra_args" not in json.dumps(b) and "ProxyCommand" not in json.dumps(b), "no extra arguments are ever handed out")
 
-        # sharing a group directly with one person
-        make("/api/invites", {"email": "solo@example.org"})
+        # permissions of one person: see, add and edit, on groups and on single hosts
         accept(make("/api/invites", {"email": "solo@example.org"})["link"], "solo@example.org")
         solo = login("solo@example.org")[1]["token"]
         sid = {u["email"]: u["id"] for u in req("GET", "/api/users", token=admin)[1]}["solo@example.org"]
-        share = lambda body, token=admin: req("PUT", f"/api/groups/{lon}/access", body, token)[0]
-        ok(share({"users": [{"id": sid, "level": "view"}]}, edit) == 403, "only admins share")
-        ok(share({"users": [{"id": sid, "level": "view"}]}) == 200, "share with one person")
-        s, b, _ = req("GET", "/api/sync", token=solo)
-        ok({g["name"] for g in b["groups"]} == {"London", "CDN"} and not any(g["can_edit"] for g in b["groups"]), "view includes subgroups")
-        s, b, _ = req("GET", f"/api/groups/{cdn}/access", token=admin)
-        mine = next(u for u in b["users"] if u["id"] == sid)
-        ok(mine["level"] == "none" and mine["also"] == "view from London", f"inherited access is shown: {mine}")
-        ok(next(t for t in b["teams"] if t["name"] == "viewers")["also"] == "view from London", "teams too")
-        s, b, _ = req("GET", f"/api/groups/{lon}/access", token=admin)
-        ok(next(t for t in b["teams"] if t["name"] == "viewers")["level"] == "view", "sharing with people left the teams alone")
-        ok(share({"users": [{"id": sid, "level": "edit"}]}) == 200, "raise to edit")
-        ok(req("POST", "/api/hosts", {"group_id": cdn, "address": "solo.example.org"}, solo)[0] == 200, "edit lets them add")
-        ok(share({"users": [{"id": sid, "level": "none"}]}) == 200 and req("GET", "/api/sync", token=solo)[1]["hosts"] == [], "and taking it away")
+        grant = lambda grants, token=admin: req("PUT", "/api/permissions", {"who": "user", "who_id": sid, "grants": grants}, token)[0]
+        mine = lambda: req("GET", "/api/sync", token=solo)[1]
+        on_lon = lambda **kw: {"what": "group", "id": lon, **kw}
+        ok(grant([on_lon()], edit) == 403 and req("GET", "/api/permissions", token=edit)[0] == 403, "only admins hand out permissions")
+
+        ok(grant([on_lon()]) == 200, "see a group")
+        b = mine()
+        ok({g["name"] for g in b["groups"]} == {"London", "CDN"} and not any(g["can_add"] or g["can_edit"] for g in b["groups"]), "see covers subgroups")
+        first = b["hosts"][0]["id"]
+        ok(req("POST", "/api/hosts", {"group_id": cdn, "address": "no.example.org"}, solo)[0] == 403, "see is not add")
+
+        ok(grant([on_lon(add=True)]) == 200, "add")
+        s, b, _ = req("POST", "/api/hosts", {"group_id": cdn, "address": "solo.example.org"}, solo)
+        ok(s == 200, "add lets them add")
+        ok(req("DELETE", f"/api/hosts/{b['id']}", token=solo)[0] == 403, "add is not edit")
+
+        ok(grant([on_lon(edit=True)]) == 200, "edit")
+        ok(req("POST", "/api/hosts", {"group_id": cdn, "address": "no.example.org"}, solo)[0] == 403, "edit is not add")
+        ok(req("PUT", f"/api/hosts/{first}", {"group_id": cdn, "address": "renamed.example.org"}, solo)[0] == 200, "edit lets them change")
+
+        ok(grant([{"what": "host", "id": hid}]) == 200, "see one host")
+        b = mine()
+        ok([h["id"] for h in b["hosts"]] == [hid] and [g["name"] for g in b["groups"]] == ["Finance"], "only that host, and its group's name")
+        ok(req("PUT", f"/api/hosts/{hid}", {"group_id": secret_g, "address": "10.0.0.10"}, solo)[0] == 403, "seeing a host is not changing it")
+        ok(grant([{"what": "host", "id": hid, "edit": True}]) == 200, "edit one host")
+        ok(req("PUT", f"/api/hosts/{hid}", {"group_id": secret_g, "address": "10.0.0.10"}, solo)[0] == 200, "change that host")
+        ok(req("PUT", f"/api/hosts/{hid}", {"group_id": cdn, "address": "10.0.0.10"}, solo)[0] in (403, 404), "but not move it")
+        ok(req("POST", "/api/hosts", {"group_id": secret_g, "address": "x.lan"}, solo)[0] == 404, "nor add next to it")
+        seen = req("GET", "/api/permissions", token=admin)[1]
+        ok([g for g in seen["grants"] if g["who"] == "user" and g["who_id"] == sid] == [{"who": "user", "who_id": sid, "what": "host", "id": hid, "add": False, "edit": True}], "the table shows it")
+        ok(grant([]) == 200 and mine() == {"groups": [], "hosts": []}, "and taking it all away")
 
         s, b, _ = req("POST", "/api/me/totp/start", {}, edit)
         secret = b["secret"]

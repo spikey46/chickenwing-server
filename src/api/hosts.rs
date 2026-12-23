@@ -1,5 +1,6 @@
-// Groups and hosts, and who may see or change them. A team's grant on a group covers the
-// whole subtree; parents above it are visible as names (and inherited defaults) only.
+// Groups and hosts, and who may see, add to or change them. A grant on a group (to a person or
+// a team) covers the whole subtree; a grant on one host covers just that host. Parents above what
+// is granted are visible as names (and inherited defaults) only.
 use crate::{App, auth::User, db::audit, error::{Result, bad, forbidden, not_found}, validate};
 use axum::{Json, extract::{Path, State}};
 use rusqlite::Connection;
@@ -17,6 +18,7 @@ pub struct Group {
     pub user: String,
     pub port: Option<u16>,
     pub jump: String,
+    pub can_add: bool,
     pub can_edit: bool,
 }
 
@@ -32,70 +34,104 @@ pub struct Host {
     pub jump: String,
     pub tags: Vec<String>,
     pub notes: String,
+    /// sent to clients only
+    pub can_edit: bool,
 }
 
 fn all_groups(c: &Connection) -> Result<Vec<Group>> {
     let mut q = c.prepare("SELECT id,parent,name,color,user,port,jump FROM groups ORDER BY name COLLATE NOCASE")?;
-    let v = q.query_map([], |r| Ok(Group { id: r.get(0)?, parent: r.get(1)?, name: r.get(2)?, color: r.get(3)?, user: r.get(4)?, port: r.get(5)?, jump: r.get(6)?, can_edit: false }))?
+    let v = q.query_map([], |r| Ok(Group { id: r.get(0)?, parent: r.get(1)?, name: r.get(2)?, color: r.get(3)?, user: r.get(4)?, port: r.get(5)?, jump: r.get(6)?, can_add: false, can_edit: false }))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(v)
 }
 
-/// group id -> may edit, for every group whose hosts the user may see.
-fn access(c: &Connection, u: &User, groups: &[Group]) -> Result<HashMap<i64, bool>> {
+#[derive(Clone, Copy, Default)]
+struct Rights { add: bool, edit: bool }
+
+/// Every group the user may see through a grant on it or above it, with what they may do there.
+fn access(c: &Connection, u: &User, groups: &[Group]) -> Result<HashMap<i64, Rights>> {
     if u.is_admin {
-        return Ok(groups.iter().map(|g| (g.id, true)).collect());
+        return Ok(groups.iter().map(|g| (g.id, Rights { add: true, edit: true })).collect());
     }
     // shared with a team you are in, or with you directly
-    let mut q = c.prepare("SELECT group_id, max(can_edit) FROM (
-        SELECT g.group_id, g.can_edit FROM grants g JOIN members m ON m.team_id=g.team_id WHERE m.user_id=?1
-        UNION ALL SELECT group_id, can_edit FROM user_grants WHERE user_id=?1) GROUP BY group_id")?;
-    let direct: HashMap<i64, bool> = q.query_map([u.id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut q = c.prepare("SELECT group_id, max(can_add), max(can_edit) FROM (
+        SELECT g.group_id, g.can_add, g.can_edit FROM grants g JOIN members m ON m.team_id=g.team_id WHERE m.user_id=?1
+        UNION ALL SELECT group_id, can_add, can_edit FROM user_grants WHERE user_id=?1) GROUP BY group_id")?;
+    let direct: HashMap<i64, Rights> = q.query_map([u.id], |r| Ok((r.get(0)?, Rights { add: r.get(1)?, edit: r.get(2)? })))?.collect::<rusqlite::Result<_>>()?;
     let parent: HashMap<i64, Option<i64>> = groups.iter().map(|g| (g.id, g.parent)).collect();
     let mut out = HashMap::new();
     for g in groups {
-        let (mut cur, mut seen, mut steps) = (Some(g.id), None::<bool>, 0);
+        let (mut cur, mut seen, mut steps) = (Some(g.id), None::<Rights>, 0);
         while let Some(id) = cur.filter(|_| steps < 100) {
-            if let Some(e) = direct.get(&id) {
-                seen = Some(seen.unwrap_or(false) || *e);
+            if let Some(r) = direct.get(&id) {
+                let so_far = seen.unwrap_or_default();
+                seen = Some(Rights { add: so_far.add || r.add, edit: so_far.edit || r.edit });
             }
             cur = parent.get(&id).copied().flatten();
             steps += 1;
         }
-        if let Some(e) = seen {
-            out.insert(g.id, e);
+        if let Some(r) = seen {
+            out.insert(g.id, r);
         }
     }
     Ok(out)
 }
 
-fn may_edit(c: &Connection, u: &User, group: i64) -> Result<()> {
+/// Single hosts granted to the user: host id -> may change it.
+fn host_access(c: &Connection, u: &User) -> Result<HashMap<i64, bool>> {
+    let mut q = c.prepare("SELECT host_id, max(can_edit) FROM (
+        SELECT h.host_id, h.can_edit FROM team_hosts h JOIN members m ON m.team_id=h.team_id WHERE m.user_id=?1
+        UNION ALL SELECT host_id, can_edit FROM user_hosts WHERE user_id=?1) GROUP BY host_id")?;
+    Ok(q.query_map([u.id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 403 when the user sees the group but may not, 404 when it does not exist for them.
+fn may(c: &Connection, u: &User, group: i64, wanted: fn(Rights) -> bool) -> Result<()> {
     match access(c, u, &all_groups(c)?)?.get(&group) {
-        Some(true) => Ok(()),
-        Some(false) => Err(forbidden()),
+        Some(r) if wanted(*r) => Ok(()),
+        Some(_) => Err(forbidden()),
         None => Err(not_found()),
     }
+}
+fn may_add(c: &Connection, u: &User, group: i64) -> Result<()> { may(c, u, group, |r| r.add) }
+fn may_edit(c: &Connection, u: &User, group: i64) -> Result<()> { may(c, u, group, |r| r.edit) }
+
+fn may_edit_host(c: &Connection, u: &User, host: i64, group: i64) -> Result<()> {
+    let in_group = access(c, u, &all_groups(c)?)?.get(&group).copied();
+    let own = host_access(c, u)?.get(&host).copied();
+    if in_group.is_some_and(|r| r.edit) || own == Some(true) { Ok(()) }
+    else if in_group.is_some() || own.is_some() { Err(forbidden()) }
+    else { Err(not_found()) }
 }
 
 pub async fn sync(State(app): State<App>, u: User) -> Result<Json<Value>> {
     let c = app.db();
     let groups = all_groups(&c)?;
     let acc = access(&c, &u, &groups)?;
+    let own = host_access(&c, &u)?;
+    let mut q = c.prepare("SELECT id,group_id,label,address,user,port,jump,tags,notes FROM hosts ORDER BY label COLLATE NOCASE")?;
+    let mut hosts: Vec<Host> = q.query_map([], |r| Ok(Host { id: r.get(0)?, group_id: r.get(1)?, label: r.get(2)?, address: r.get(3)?, user: r.get(4)?, port: r.get(5)?, jump: r.get(6)?,
+            tags: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(), notes: r.get(8)?, can_edit: false }))?
+        .collect::<rusqlite::Result<_>>()?;
+    hosts.retain(|h| acc.contains_key(&h.group_id) || own.contains_key(&h.id));
+    for h in &mut hosts {
+        h.can_edit = acc.get(&h.group_id).is_some_and(|r| r.edit) || own.get(&h.id) == Some(&true);
+    }
+    // the granted groups, the groups of granted hosts, and the names of everything above them
     let parent: HashMap<i64, Option<i64>> = groups.iter().map(|g| (g.id, g.parent)).collect();
-    let mut shown: std::collections::HashSet<i64> = acc.keys().copied().collect();
-    for id in acc.keys() {
-        let mut cur = parent.get(id).copied().flatten();
+    let mut shown: std::collections::HashSet<i64> = acc.keys().copied().chain(hosts.iter().map(|h| h.group_id)).collect();
+    for id in shown.clone() {
+        let mut cur = parent.get(&id).copied().flatten();
         while let Some(p) = cur {
             if !shown.insert(p) { break; }
             cur = parent.get(&p).copied().flatten();
         }
     }
-    let out: Vec<Group> = groups.into_iter().filter(|g| shown.contains(&g.id)).map(|mut g| { g.can_edit = acc.get(&g.id) == Some(&true); g }).collect();
-    let mut q = c.prepare("SELECT id,group_id,label,address,user,port,jump,tags,notes FROM hosts ORDER BY label COLLATE NOCASE")?;
-    let hosts: Vec<Host> = q.query_map([], |r| Ok(Host { id: r.get(0)?, group_id: r.get(1)?, label: r.get(2)?, address: r.get(3)?, user: r.get(4)?, port: r.get(5)?, jump: r.get(6)?,
-            tags: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(), notes: r.get(8)? }))?
-        .filter(|h| h.as_ref().map_or(true, |h| acc.contains_key(&h.group_id)))
-        .collect::<rusqlite::Result<_>>()?;
+    let out: Vec<Group> = groups.into_iter().filter(|g| shown.contains(&g.id)).map(|mut g| {
+        let r = acc.get(&g.id).copied().unwrap_or_default();
+        (g.can_add, g.can_edit) = (r.add, r.edit);
+        g
+    }).collect();
     Ok(Json(json!({ "groups": out, "hosts": hosts })))
 }
 
@@ -126,7 +162,7 @@ pub async fn create_group(State(app): State<App>, u: User, Json(g): Json<Group>)
     check_group(&g)?;
     let c = app.db();
     match g.parent {
-        Some(p) => may_edit(&c, &u, p)?,
+        Some(p) => may_add(&c, &u, p)?,
         None => u.admin()?,
     }
     c.execute("INSERT INTO groups(parent,name,color,user,port,jump) VALUES(?1,?2,?3,?4,?5,?6)", (g.parent, g.name.trim(), &g.color, &g.user, g.port, &g.jump))?;
@@ -143,7 +179,7 @@ pub async fn update_group(State(app): State<App>, u: User, Path(id): Path<i64>, 
     let old = groups.iter().find(|x| x.id == id).ok_or_else(not_found)?.parent;
     if old != g.parent {
         match g.parent {
-            Some(p) => may_edit(&c, &u, p)?,
+            Some(p) => may_add(&c, &u, p)?,
             None => u.admin()?,
         }
         // moving a group under its own subtree would cut it off
@@ -185,7 +221,7 @@ fn insert_host(c: &Connection, h: &Host) -> Result<i64> {
 pub async fn create_host(State(app): State<App>, u: User, Json(mut h): Json<Host>) -> Result<Json<Value>> {
     check_host(&mut h)?;
     let c = app.db();
-    may_edit(&c, &u, h.group_id)?;
+    may_add(&c, &u, h.group_id)?;
     let id = insert_host(&c, &h)?;
     audit(&c, &u.email, "host added", &format!("{} ({})", h.label, h.address));
     Ok(Json(json!({ "id": id })))
@@ -195,8 +231,11 @@ pub async fn update_host(State(app): State<App>, u: User, Path(id): Path<i64>, J
     check_host(&mut h)?;
     let c = app.db();
     let old: i64 = c.query_row("SELECT group_id FROM hosts WHERE id=?1", [id], |r| r.get(0))?;
-    may_edit(&c, &u, old)?;
-    may_edit(&c, &u, h.group_id)?;
+    may_edit_host(&c, &u, id, old)?;
+    if h.group_id != old { // moving takes it out of one group and adds it to another
+        may_edit(&c, &u, old)?;
+        may_add(&c, &u, h.group_id)?;
+    }
     c.execute("UPDATE hosts SET group_id=?1,label=?2,address=?3,user=?4,port=?5,jump=?6,tags=?7,notes=?8 WHERE id=?9",
         (h.group_id, &h.label, &h.address, &h.user, h.port, &h.jump, tags(&h), &h.notes, id))?;
     audit(&c, &u.email, "host changed", &format!("{} ({})", h.label, h.address));
@@ -206,7 +245,7 @@ pub async fn update_host(State(app): State<App>, u: User, Path(id): Path<i64>, J
 pub async fn delete_host(State(app): State<App>, u: User, Path(id): Path<i64>) -> Result<Json<Value>> {
     let c = app.db();
     let (group, label): (i64, String) = c.query_row("SELECT group_id,label FROM hosts WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    may_edit(&c, &u, group)?;
+    may_edit_host(&c, &u, id, group)?;
     c.execute("DELETE FROM hosts WHERE id=?1", [id])?;
     audit(&c, &u.email, "host deleted", &label);
     Ok(Json(json!({})))
@@ -266,7 +305,7 @@ pub async fn import(State(app): State<App>, u: User, Json(b): Json<Backup>) -> R
             }),
         };
         let tags = v.get("tags").and_then(Value::as_array).map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect()).unwrap_or_default();
-        let mut h = Host { group_id, label: s(v, "label"), address: s(v, "address"), user: s(v, "user"), port: p(v), jump: s(v, "jump"), tags, notes: s(v, "notes"), id: 0 };
+        let mut h = Host { group_id, label: s(v, "label"), address: s(v, "address"), user: s(v, "user"), port: p(v), jump: s(v, "jump"), tags, notes: s(v, "notes"), id: 0, can_edit: false };
         if let Err(e) = check_host(&mut h) {
             skipped.push(format!("{}: {}", if h.label.is_empty() { &h.address } else { &h.label }, e.1));
             continue;

@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS grants (
 CREATE TABLE IF NOT EXISTS user_grants (
   user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, group_id INTEGER NOT NULL REFERENCES groups ON DELETE CASCADE,
   can_edit INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, group_id));
+CREATE TABLE IF NOT EXISTS user_hosts (
+  user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, host_id INTEGER NOT NULL REFERENCES hosts ON DELETE CASCADE,
+  can_edit INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, host_id));
+CREATE TABLE IF NOT EXISTS team_hosts (
+  team_id INTEGER NOT NULL REFERENCES teams ON DELETE CASCADE, host_id INTEGER NOT NULL REFERENCES hosts ON DELETE CASCADE,
+  can_edit INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (team_id, host_id));
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
 ";
 
@@ -40,6 +46,13 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     let c = Connection::open(path)?;
     c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
     c.execute_batch(SCHEMA)?;
+    // "add" used to be part of "edit": existing grants keep both
+    for table in ["grants", "user_grants"] {
+        let has: bool = c.query_row(&format!("SELECT count(*)>0 FROM pragma_table_info('{table}') WHERE name='can_add'"), [], |r| r.get(0))?;
+        if !has {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN can_add INTEGER NOT NULL DEFAULT 0; UPDATE {table} SET can_add=can_edit;"))?;
+        }
+    }
     Ok(c)
 }
 
