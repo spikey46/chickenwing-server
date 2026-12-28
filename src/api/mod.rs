@@ -1,5 +1,6 @@
 mod account;
 mod admin;
+mod extras;
 mod hosts;
 
 use crate::App;
@@ -24,6 +25,10 @@ pub fn router() -> Router<App> {
         .route("/permissions", get(admin::permissions).put(admin::set_permissions))
         .route("/hosts", post(hosts::create_host))
         .route("/hosts/{id}", put(hosts::update_host).delete(hosts::delete_host))
+        .route("/snippets", post(extras::create_snippet))
+        .route("/snippets/{id}", put(extras::update_snippet).delete(extras::delete_snippet))
+        .route("/forwards", post(extras::create_forward))
+        .route("/forwards/{id}", put(extras::update_forward).delete(extras::delete_forward))
         .route("/import", post(hosts::import))
         .route("/users", get(admin::users))
         .route("/users/{id}", put(admin::update_user).delete(admin::delete_user))

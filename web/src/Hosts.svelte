@@ -1,9 +1,10 @@
 <script>
-  import { api, tree, subtree } from "./lib.js";
+  import { api, tree, subtree, sshConfig } from "./lib.js";
   import Modal from "./Modal.svelte";
+  import Extras from "./Extras.svelte";
   let { me, say } = $props();
 
-  let groups = $state([]), hosts = $state([]);
+  let groups = $state([]), hosts = $state([]), snippets = $state([]), forwards = $state([]);
   let selected = $state(null), query = $state("");
   let hostForm = $state(null), groupForm = $state(null), error = $state("");
 
@@ -41,6 +42,8 @@
     const s = await api("GET", "/sync");
     groups = s.groups;
     hosts = s.hosts;
+    snippets = s.snippets;
+    forwards = s.forwards;
     if (selected && !groups.some((g) => g.id === selected)) selected = null;
   }
   $effect(() => { load().catch((e) => say(e.message)); });
@@ -68,6 +71,13 @@
       hostForm = groupForm = null;
       await load();
     } catch (err) { error = err.message; }
+  }
+
+  function downloadConfig() {
+    const url = URL.createObjectURL(new Blob([sshConfig(shown, byId)], { type: "text/plain" }));
+    Object.assign(document.createElement("a"), { href: url, download: "chickenwing.conf" }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    say("Put the file in ~/.ssh and add this line at the top of ~/.ssh/config:\nInclude chickenwing.conf");
   }
 
   async function importFile(e) {
@@ -104,6 +114,7 @@
           <input type="file" accept=".json" onchange={importFile} hidden />
         </label>
       {/if}
+      {#if shown.length}<button title="The hosts listed below, for the plain ssh command" onclick={downloadConfig}>Download ssh config</button>{/if}
       {#if addable.length}<button class="primary" onclick={newHost}>＋ New host</button>{/if}
     </div>
     {#if me.is_admin}
@@ -132,6 +143,7 @@
     {:else}
       <p class="muted">{hosts.length ? "No hosts match." : me.is_admin ? "No hosts yet: add a group, then a host, or import a backup from the app." : "Nothing is shared with you yet. Ask an administrator to add you to a team."}</p>
     {/if}
+    <Extras {snippets} {forwards} {hosts} {list} {byId} {scope} {current} onchange={load} />
   </section>
 </div>
 
