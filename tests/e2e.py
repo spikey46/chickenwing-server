@@ -7,6 +7,7 @@ import base64, hmac, json, os, struct, subprocess, sys, tempfile, time, urllib.r
 PORT = int(os.environ.get("E2E_PORT", "8765"))
 BASE = f"http://127.0.0.1:{PORT}"
 PW = "correct-horse-battery-1"
+EMPTY = {"groups": [], "hosts": [], "snippets": [], "forwards": []}
 
 
 def req(method, path, body=None, token=None, headers=None):
@@ -101,7 +102,7 @@ def main():
         users = {u["email"]: u["id"] for u in req("GET", "/api/users", token=admin)[1]}
         view = login("view@example.org")[1]["token"]
         edit = login("edit@example.org")[1]["token"]
-        ok(req("GET", "/api/sync", token=view)[1] == {"groups": [], "hosts": []}, "a new user sees nothing")
+        ok(req("GET", "/api/sync", token=view)[1] == EMPTY, "a new user sees nothing")
         make("/api/teams", {"name": "viewers", "members": [users["view@example.org"]], "grants": [{"group_id": lon}]})
         make("/api/teams", {"name": "editors", "members": [users["edit@example.org"]], "grants": [{"group_id": cdn, "can_edit": True}]})
 
@@ -121,6 +122,36 @@ def main():
         for path in ["/api/users", "/api/teams", "/api/invites", "/api/audit"]:
             ok(req("GET", path, token=edit)[0] == 403, f"{path} is for admins")
         ok(req("POST", "/api/import", {}, edit)[0] == 403, "import is for admins")
+
+        # snippets go with a group, port forwardings with a host
+        snip = make("/api/snippets", {"group_id": cdn, "text": " tail -f /var/log/nginx/error.log "})["id"]
+        make("/api/snippets", {"group_id": secret_g, "text": "secret"})
+        web = next(h["id"] for h in req("GET", "/api/sync", token=edit)[1]["hosts"])
+        fwd = make("/api/forwards", {"host_id": web, "kind": "local", "port": 8080, "target_port": 80}, edit)["id"]
+        make("/api/forwards", {"host_id": hid, "kind": "dynamic", "port": 1080, "target_host": "left-out"})
+        v, e = (req("GET", "/api/sync", token=t)[1] for t in (view, edit))
+        ok([(x["text"], x["can_edit"]) for x in v["snippets"]] == [("tail -f /var/log/nginx/error.log", False)] and e["snippets"][0]["can_edit"], "snippets of your groups only")
+        ok([(x["target_host"], x["can_edit"]) for x in v["forwards"]] == [("127.0.0.1", False)] and e["forwards"][0]["can_edit"], "forwardings of your hosts only")
+        for text in ["", "ls\nid", "\x1b[201~id", "x" * 2001]:
+            ok(req("POST", "/api/snippets", {"group_id": cdn, "name": "n", "text": text}, admin)[0] == 400, f"rejected snippet {text[:9]!r}")
+        for bad in [{"kind": "remote"}, {"port": 0}, {"target_port": 0}, {"target_host": "-x"}, {"target_host": "a b"}]:
+            ok(req("POST", "/api/forwards", {"host_id": web, "kind": "local", "port": 81, "target_port": 80, **bad}, admin)[0] == 400, f"rejected forwarding {bad}")
+        new = {"group_id": cdn, "text": "uptime"}
+        ok(req("POST", "/api/snippets", new, view)[0] == 403 and req("PUT", f"/api/snippets/{snip}", new, view)[0] == 403 and req("DELETE", f"/api/snippets/{snip}", token=view)[0] == 403, "viewer may not change snippets")
+        ok(req("PUT", f"/api/snippets/{snip}", {**new, "group_id": secret_g}, edit)[0] == 404, "a snippet cannot be moved where you see nothing")
+        ok(req("PUT", f"/api/snippets/{snip}", new, edit)[0] == 200, "editor changes a snippet")
+        ok(req("DELETE", f"/api/forwards/{fwd}", token=view)[0] == 403, "viewer may not change forwardings")
+        body = {"kind": "dynamic", "port": 1081}
+        ok(req("PUT", f"/api/forwards/{fwd}", {**body, "host_id": hid}, edit)[0] == 404, "nor can one be moved to a host you do not see")
+        ok(req("PUT", f"/api/forwards/{fwd}", {**body, "host_id": web}, edit)[0] == 200 and req("DELETE", f"/api/forwards/{fwd}", token=edit)[0] == 200, "editor changes and deletes a forwarding")
+        ok(req("DELETE", f"/api/snippets/{snip}", token=edit)[0] == 200, "and a snippet")
+        gone = make("/api/groups", {"name": "Gone"})["id"]
+        ghost = make("/api/hosts", {"group_id": gone, "address": "gone.lan"})["id"]
+        make("/api/snippets", {"group_id": gone, "text": "gone"})
+        make("/api/forwards", {"host_id": ghost, "kind": "dynamic", "port": 1082})
+        ok(req("DELETE", f"/api/groups/{gone}", token=admin)[0] == 200, "delete a group")
+        b = req("GET", "/api/sync", token=admin)[1]
+        ok([x["text"] for x in b["snippets"]] == ["secret"] and [x["port"] for x in b["forwards"]] == [1080], "what belonged to it goes with it")
 
         s, b, _ = req("POST", "/api/import", {
             "groups": [{"id": "b", "name": "Sub", "parent": "a"}, {"id": "a", "name": "Office"}],
@@ -164,7 +195,7 @@ def main():
         ok(req("POST", "/api/hosts", {"group_id": secret_g, "address": "x.lan"}, solo)[0] == 404, "nor add next to it")
         seen = req("GET", "/api/permissions", token=admin)[1]
         ok([g for g in seen["grants"] if g["who"] == "user" and g["who_id"] == sid] == [{"who": "user", "who_id": sid, "what": "host", "id": hid, "add": False, "edit": True}], "the table shows it")
-        ok(grant([]) == 200 and mine() == {"groups": [], "hosts": []}, "and taking it all away")
+        ok(grant([]) == 200 and mine() == EMPTY, "and taking it all away")
 
         s, b, _ = req("POST", "/api/me/totp/start", {}, edit)
         secret = b["secret"]

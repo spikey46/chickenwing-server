@@ -12,6 +12,8 @@ own computer (your ssh config, agent, keys, or a saved login in your system keyr
 
 - Groups and subgroups with inherited defaults (user, port, jump host), hosts with tags and notes
 - **Permissions** table: what each person or team may see, add and edit, per group (with everything inside it) or per host
+- Shared **snippets** (per group) and **port forwardings** (per host), offered in the app to everyone who sees the group or host
+- Download the hosts as an ssh config, for use with plain `ssh`
 - Invitations by one-time link (no mail server needed), administrators, disable / delete users
 - Two-factor sign-in (TOTP) with recovery codes, list and sign out your devices
 - Audit log, rate-limited sign-in
@@ -115,6 +117,8 @@ The desktop app trusts what the operating system trusts, so add your CA to the s
 - Shared hosts cannot carry extra ssh arguments, and addresses, users and jump hosts are restricted to plain
   characters: otherwise whoever can edit a host could run commands on every member's computer (`-o ProxyCommand=…`).
   The app checks the same again, so a compromised server cannot do that either.
+- Shared snippets are one line and the app only types them; the member presses Enter. Shared port forwardings listen on
+  the member's own computer only (127.0.0.1); remote ones (`-R`) cannot be shared.
 - Passwords are hashed with argon2id; only hashes of session and invitation tokens are stored.
 - Serve it over HTTPS only.
 

@@ -36,3 +36,25 @@ export function subtree(groups, id) {
   for (const g of tree(groups)) if (set.has(g.parent)) set.add(g.id);
   return set;
 }
+
+/** Hosts as an OpenSSH config, with what they inherit from their groups. `byId` = groups by id. */
+export function sshConfig(hosts, byId) {
+  const inherited = (h, k) => {
+    if (h[k]) return h[k];
+    for (let g = byId.get(h.group_id); g; g = byId.get(g.parent)) if (g[k]) return g[k];
+  };
+  const taken = new Set();
+  let out = "# From ChickenWing Server\n";
+  for (const h of hosts) {
+    const base = h.label.replace(/[^\p{L}\p{N}._-]/gu, "-").replace(/^-+|-+$/g, "") || h.address;
+    let name = base;
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base}-${n}`;
+    taken.add(name.toLowerCase());
+    out += `\nHost ${name}\n    HostName ${h.address}\n`;
+    for (const [key, k] of [["User", "user"], ["Port", "port"], ["ProxyJump", "jump"]]) {
+      const v = inherited(h, k);
+      if (v) out += `    ${key} ${v}\n`;
+    }
+  }
+  return out;
+}

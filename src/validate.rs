@@ -36,6 +36,11 @@ pub fn name(what: &str, s: &str) -> Result<()> {
     }
 }
 
+/// One line: a line break, or an escape sequence, would act in a terminal before anyone presses Enter.
+pub fn snippet(s: &str) -> Result<()> {
+    if s.is_empty() || s.len() > 2000 || s.chars().any(char::is_control) { Err(bad("Command: one line, up to 2000 characters")) } else { Ok(()) }
+}
+
 pub fn password(s: &str) -> Result<()> {
     if s.chars().count() < 12 { Err(bad("Password: at least 12 characters")) } else { Ok(()) }
 }
@@ -55,6 +60,8 @@ mod tests {
         }
         assert!(address("web-01.lan").is_ok() && address("2001:db8::1").is_ok());
         assert!(user("-l").is_err() && user("a b").is_err() && user("DOM\\bob").is_ok());
+        assert!(snippet("journalctl -fu nginx | grep 'x'").is_ok());
+        for s in ["", "ls\nid", "ls\rid", "\u{1b}[201~id"] { assert!(snippet(s).is_err(), "{s:?}"); }
         assert!(jump("ops@bastion:2222,gw").is_ok());
         for j in ["-oProxyCommand=x", "a,-b", "u@-oX", "a b", "a;b"] {
             assert!(jump(j).is_err(), "{j}");
